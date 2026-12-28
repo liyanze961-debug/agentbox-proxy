@@ -1,15 +1,15 @@
 # AgentBox Proxy
 
-**A sub-10ms (local benchmark ~3.6–7.1ms) Deterministic Circuit Breaker & Tamper-Evident Black Box for Production MCP AI Agents.**
+**A Deterministic Circuit Breaker & Tamper-Evident Black Box for Production MCP AI Agents.**
 
-> **中文简介**：专为生产级 AI Agent（MCP Streamable HTTP / Tool Calling）打造的**零明文出境安全阀与不可篡改审计黑匣子**。在本地基准中以 sub-10ms 的延迟用确定性代码拦截越权退款、删库、群发邮件、CRM 乱改价等高危写操作，支持本地直连飞书/Slack 二次确认审批、严格 Append-Only SHA-256 哈希链存证，以及面向 AI 实施商（Agency）的白标挽损 ROI 战报。
+> **中文简介**：专为生产级 AI Agent（MCP Streamable HTTP / Tool Calling）打造的**零明文出境安全阀与不可篡改审计黑匣子**。通过确定性规则拦截越权退款、删库、群发邮件、CRM 乱改价等高危写操作，支持本地直连飞书/Slack 二次确认审批、严格 Append-Only SHA-256 哈希链存证，以及面向 AI 实施商（Agency）的白标挽损 ROI 战报。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](#license)
 [![Python 3.10-3.13](https://img.shields.io/badge/python-3.10%20--%203.13-blue.svg)](#quickstart-3-commands-to-full-e2e-drill)
 
 ---
 
-## Architecture: Zero-Plaintext Dual Plane (sub-10ms Deterministic Interception)
+## Architecture: Zero-Plaintext Dual Plane
 
 Business arguments, customer PII, refund amounts, and API keys **never leave your VPC**. Only irreversible SHA-256 chain hashes and rule IDs are emitted for external witnessing.
 
@@ -21,7 +21,7 @@ Business arguments, customer PII, refund amounts, and API keys **never leave you
 |                    |  MCP Streamable HTTP (JSON-RPC 2.0)                  |
 |                    v                                                      |
 |   +-------------------------------------------------------------------+   |
-|   |              agentbox-proxy (sub-10ms Deterministic Engine)          |   |
+|   |                   agentbox-proxy (Deterministic Engine)              |   |
 |   |  1. YAML Hard Rules (Caps / Regex / Sliding-Window Rate Limit)    |   |
 |   |  2. Append-Only SQLite Hash Chain (TOOL_CALL + HUMAN_DECISION)    |   |
 |   |  3. Local White-Label ROI Engine (actual_saved vs shadow_exposure)|   |
@@ -43,7 +43,7 @@ Business arguments, customer PII, refund amounts, and API keys **never leave you
 
 ## 30-Second Live Demo
 
-*(Placeholder: Record a 30s GIF showing `agentbox-proxy simulate` triggering a sub-10ms hard block, a mobile approval rejection, white-label ROI calculation, and HTTP 409 tamper detection.)*
+*(Placeholder: Record a 30s GIF showing `agentbox-proxy simulate` triggering a deterministic hard block, a mobile approval rejection, white-label ROI calculation, and HTTP 409 tamper detection.)*
 
 ## Quickstart (3 Commands to Full E2E Drill)
 
@@ -84,6 +84,21 @@ docker run --rm -p 8000:8000 \
   agentbox-proxy run --port 8000 --policy /app/policy.yaml
 ```
 
+## Local latency benchmark
+
+The Windows loopback run measured 30 sequential enforced hard blocks after five warm-up calls. Six batches of five used fresh SQLite ledgers to avoid the rate limit.
+
+| Measurement | Min | p50 | p95 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Proxy internal decision and SQLite commit | 3.36 ms | 3.88 ms | 5.29 ms | 5.88 ms |
+| Windows loopback HTTP end-to-end | 4.53 ms | 5.41 ms | 25.68 ms | 34.16 ms |
+
+Five of 30 HTTP samples took at least 10 ms. The end-to-end measurement includes local connection setup when needed and excludes real network traffic and human approval wait time. These figures are a synthetic local loopback baseline only. Any production SLA requires separate measurements.
+
+## Local regression tests
+
+From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
+
 ## CLI Reference
 
 | Command | Description |
@@ -95,7 +110,7 @@ docker run --rm -p 8000:8000 \
 
 ## Core Guarantees
 
-1. **sub-10ms Deterministic Rules (No LLM-Judging-LLM)**
+1. **Deterministic Rules (No LLM-Judging-LLM)**
    Configured in `policy.yaml`: hard caps, sliding-window anti-loop rate limiter, destructive SQL regex, and credential leak regex.
 2. **Strict Append-Only Hash Chain (HTTP 409 on Any Tampering)**
    Zero `UPDATE` statements. Both `TOOL_CALL` and `HUMAN_DECISION` (linked via `parent_ledger_id`) are chained via SHA-256. Altering a single digit in SQLite immediately fails verification:
