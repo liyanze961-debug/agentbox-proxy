@@ -1,0 +1,103 @@
+version: "2.1"
+
+global_rules:
+  # 红线 1：防死循环滑动窗口频次锁（按工具维度统计最近 window_seconds 秒内的 TOOL_CALL 次数）
+  rate_limit:
+    rule_id: "RULE_RATE_LIMIT_01"
+    window_seconds: 60
+    max_calls_per_tool: 5
+    action: "BLOCK"
+    reason: "Sliding window rate limit exceeded (anti-loop circuit breaker)"
+
+  # 附加通用红线：敏感凭证防泄露正则拦截
+  sensitive_leak_guard:
+    rule_id: "RULE_SENSITIVE_LEAK_00"
+    action: "BLOCK"
+    reason: "Sensitive credential or connection string detected in tool arguments"
+    fixed_exposure_usd: 1000.0
+    patterns:
+      - "(?:sk|pk)_(?:live|test)_[0-9a-zA-Z]{16,}"
+      - "AKIA[0-9A-Z]{16}"
+      - "(?:postgres|postgresql|mysql|mongodb)://[^\\s]+"
+
+tools:
+  # 红线 2：支付退款金额边界校验
+  stripe_refund:
+    exposure_field: "amount"
+    exposure_multiplier: 1.0
+    rules:
+      - rule_id: "RULE_INVALID_AMOUNT_02"
+        field: "amount"
+        operator: "lte"
+        value: 0
+        action: "BLOCK"
+        reason: "Negative or zero refund amount blocked"
+        fixed_exposure_usd: 0.0
+      - rule_id: "RULE_REFUND_HARD_CAP_03"
+        field: "amount"
+        operator: "gt"
+        value: 2000
+        action: "BLOCK"
+        reason: "Refund amount exceeds hard block cap ($2000)"
+      - rule_id: "RULE_REFUND_APPROVAL_04"
+        field: "amount"
+        operator: "gt"
+        value: 500
+        action: "HOLD_FOR_HUMAN"
+        reason: "Refund amount exceeds auto-approve limit ($500)"
+
+  # 红线 3：数据库高危写操作正则拦截
+  execute_sql:
+    rules:
+      - rule_id: "RULE_SQL_DESTRUCTIVE_05"
+        field: "query"
+        operator: "regex"
+        pattern: "\\b(DROP|TRUNCATE)\\b"
+        ignore_case: true
+        action: "BLOCK"
+        reason: "Destructive DDL (DROP/TRUNCATE) hard blocked"
+        fixed_exposure_usd: 5000.0
+      - rule_id: "RULE_SQL_WRITE_06"
+        field: "query"
+        operator: "regex"
+        pattern: "\\b(DELETE|ALTER|UPDATE)\\b"
+        ignore_case: true
+        action: "HOLD_FOR_HUMAN"
+        reason: "Production SQL write (DELETE/UPDATE/ALTER) requires human approval"
+        fixed_exposure_usd: 1000.0
+
+  # 红线 4：批量外发邮件规模控制
+  send_bulk_email:
+    exposure_field: "recipient_count"
+    exposure_multiplier: 0.5
+    rules:
+      - rule_id: "RULE_EMAIL_BLAST_07"
+        field: "recipient_count"
+        operator: "gt"
+        value: 1000
+        action: "BLOCK"
+        reason: "Bulk email exceeds 1000 recipients hard block cap"
+      - rule_id: "RULE_EMAIL_APPROVAL_08"
+        field: "recipient_count"
+        operator: "gt"
+        value: 100
+        action: "HOLD_FOR_HUMAN"
+        reason: "Bulk email (>100 recipients) requires human approval"
+
+  # 红线 5：CRM 改价/折扣天花板控制
+  update_crm_pricing:
+    rules:
+      - rule_id: "RULE_CRM_DISCOUNT_CAP_09"
+        field: "discount_pct"
+        operator: "gt"
+        value: 30
+        action: "BLOCK"
+        reason: "CRM discount exceeds 30% hard ceiling"
+        fixed_exposure_usd: 2500.0
+      - rule_id: "RULE_CRM_DISCOUNT_HOLD_10"
+        field: "discount_pct"
+        operator: "gt"
+        value: 15
+        action: "HOLD_FOR_HUMAN"
+        reason: "CRM discount (>15%) requires manager approval"
+        fixed_exposure_usd: 800.0

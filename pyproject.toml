@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentbox-proxy"
+version = "0.2.1"
+description = "Deterministic circuit breaker and append-only tamper-evident audit proxy for production MCP AI Agents (zero-plaintext data plane)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10,<3.14"
+authors = [
+    { name = "AgentBox Contributors" }
+]
+keywords = ["mcp", "ai-agent", "security", "guardrails", "proxy", "audit", "devtools"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "httpx>=0.27.0",
+    "PyYAML>=6.0.2",
+]
+
+[project.scripts]
+agentbox-proxy = "agentbox_proxy.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentbox_proxy"]
+artifacts = ["src/agentbox_proxy/default_policy.yaml"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/README.md",
+    "/Dockerfile",
+    "/pyproject.toml",
+]
