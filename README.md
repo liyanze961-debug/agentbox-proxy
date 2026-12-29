@@ -12,6 +12,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](#license)
 [![Python 3.10-3.13](https://img.shields.io/badge/python-3.10%20--%203.13-blue.svg)](#quickstart-3-commands-to-full-e2e-drill)
 
+**丢给 AI 一句话自动装配**：“按 [AI 接入指南](docs/AI_QUICKSTART.md) 为我现有的 MCP 服务接入 AgentBox Proxy，保留现有配置，先用影子模式验证一个无害调用。”
+
+[Stdio wrap setup](#ai-client-stdio-configuration) · [Agent skill](SKILL.md) · [LLM index](llms.txt)
+
 ---
 
 ## Architecture: Zero-Plaintext Dual Plane
@@ -66,7 +70,7 @@ agentbox-proxy init
 agentbox-proxy sandbox --port 9000
 
 # Terminal 2: Start AgentBox Proxy in Enforced Mode (add --shadow for Shadow Mode)
-agentbox-proxy run --port 8000 --downstream [http://127.0.0.1:9000/mcp](http://127.0.0.1:9000/mcp)
+agentbox-proxy run --port 8000 --downstream http://127.0.0.1:9000/mcp
 
 # Terminal 3: Fire 5 simulated production attacks & print white-label ROI + hash verification
 agentbox-proxy simulate --port 8000 --brand "Acme AI Agency"
@@ -81,7 +85,7 @@ docker build -t agentbox-proxy .
 docker run --rm -p 8000:8000 \
   -v $(pwd)/policy.yaml:/app/policy.yaml:ro \
   -v $(pwd)/data:/data \
-  -e DOWNSTREAM_MCP_URL=[http://host.docker.internal:9000/mcp](http://host.docker.internal:9000/mcp) \
+  -e DOWNSTREAM_MCP_URL=http://host.docker.internal:9000/mcp \
   agentbox-proxy run --port 8000 --policy /app/policy.yaml
 ```
 
@@ -98,7 +102,7 @@ Five of 30 HTTP samples took at least 10 ms. The end-to-end measurement includes
 
 ## Local regression tests
 
-The v0.2.2 local suite passed 26 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
+The v0.3.0 local suite passed 32/32 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
 
 The opt-in [read-only query contract](docs/readonly-query-contract.md) currently supports local SQLite with a fixed server-side template and typed parameters.
 Binding labels as values avoids the false positives that raw-SQL keyword matching produced for the tested string literals.
@@ -111,6 +115,38 @@ Binding labels as values avoids the false positives that raw-SQL keyword matchin
 | `agentbox-proxy sandbox --port 9000` | Launch the built-in 4-tool mock MCP server (`stripe_refund`, `execute_sql`, `send_bulk_email`, `update_crm_pricing`). |
 | `agentbox-proxy run [options]` | Start the transparent MCP proxy. Supports `--port`, `--downstream`, `--shadow`, `--policy`, `--db`, `--public-url`, `--feishu-webhook`. |
 | `agentbox-proxy simulate --port 8000` | Run the 5-scenario harmless drill, then fetch local ROI report & hash-chain integrity check. |
+| `agentbox-proxy wrap --policy policy.yaml --db stdio.db -- CMD ARGS...` | Launch a local stdio MCP server, evaluate tool calls and screen their responses. |
+
+## AI client stdio configuration
+
+Replace the example paths with your own policy, ledger and MCP executable paths. These examples start in shadow mode. See the [AI quickstart](docs/AI_QUICKSTART.md) for HTTP examples and enforcement steps.
+
+**Codex** (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.agentbox]
+command = "agentbox-proxy"
+args = ["wrap", "--policy", "/absolute/path/policy.yaml", "--db", "/absolute/path/stdio.db", "--shadow", "--", "python", "/absolute/path/mcp_server.py"]
+```
+
+**Claude Code**
+
+```sh
+claude mcp add --transport stdio agentbox -- agentbox-proxy wrap --policy /absolute/path/policy.yaml --db /absolute/path/stdio.db --shadow -- python /absolute/path/mcp_server.py
+```
+
+**Cursor / Antigravity**. Merge this entry into Cursor’s `mcp.json` or the `mcp_config.json` path shown in Antigravity’s MCP settings.
+
+```json
+{
+  "mcpServers": {
+    "agentbox": {
+      "command": "agentbox-proxy",
+      "args": ["wrap", "--policy", "/absolute/path/policy.yaml", "--db", "/absolute/path/stdio.db", "--shadow", "--", "python", "/absolute/path/mcp_server.py"]
+    }
+  }
+}
+```
 
 ## Core Guarantees
 
@@ -119,7 +155,7 @@ Binding labels as values avoids the false positives that raw-SQL keyword matchin
 2. **Strict Append-Only Hash Chain (HTTP 409 on Any Tampering)**
    Zero `UPDATE` statements. Both `TOOL_CALL` and `HUMAN_DECISION` (linked via `parent_ledger_id`) are chained via SHA-256. Altering a single digit in SQLite immediately fails verification:
    ```bash
-   curl -i [http://127.0.0.1:8000/v1/local/verify](http://127.0.0.1:8000/v1/local/verify)
+   curl -i http://127.0.0.1:8000/v1/local/verify
    ```
 3. **Preload-Proof & Replay-Proof Human Approvals**
    Feishu/Slack webhook cards point only to a read-only `GET` confirmation page (`PUBLIC_BASE_URL`) carrying a one-time cryptographic token. State transitions require explicit `POST` submission and are immediately marked consumed.

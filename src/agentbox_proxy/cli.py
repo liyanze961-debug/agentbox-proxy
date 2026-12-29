@@ -77,6 +77,21 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_wrap(args: argparse.Namespace) -> int:
+    from agentbox_proxy.server import configure_runtime
+    from agentbox_proxy.stdio_wrap import wrap
+
+    command = args.command_args
+    if not command or command[0] != "--" or len(command) < 2:
+        print("usage: agentbox-proxy wrap [--policy PATH] [--db PATH] [--shadow] -- CMD [ARGS...]", file=sys.stderr)
+        return 2
+    configure_runtime(
+        policy_path=args.policy, db_path=args.db, feishu_webhook_url="",
+        shadow_mode=True if args.shadow else None,
+    )
+    return wrap(command[1:])
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentbox-proxy",
@@ -118,6 +133,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("--brand", default="Your Agency Brand", help="白标战报品牌名称")
     p_sim.add_argument("--timeout", type=float, default=75.0, help="单次请求等待超时秒数（默认: 75）")
     p_sim.set_defaults(func=cmd_simulate)
+
+    p_wrap = subparsers.add_parser("wrap", help="通过 stdio 包装本地 MCP Server")
+    p_wrap.add_argument("--policy", default=None, help="指定策略文件")
+    p_wrap.add_argument("--db", default=None, help="指定本地 SQLite 哈希链账本路径")
+    p_wrap.add_argument("--shadow", action="store_true", help="记录请求风险，保留 stdio 响应泄露拦截")
+    p_wrap.add_argument("command_args", nargs=argparse.REMAINDER, metavar="-- CMD [ARGS...]")
+    p_wrap.set_defaults(func=cmd_wrap)
 
     return parser
 

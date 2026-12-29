@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -90,7 +90,10 @@ def init_db(db_path: str) -> None:
     target = Path(db_path)
     if target.parent and not target.parent.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(str(target)) as conn:
+    with closing(sqlite3.connect(str(target), timeout=5.0)) as conn:
+        conn.execute("PRAGMA busy_timeout=5000")
+        if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise sqlite3.OperationalError("Could not enable WAL for the AgentBox ledger")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS local_ledger (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,6 +112,14 @@ def init_db(db_path: str) -> None:
             )
         """)
         conn.commit()
+
+
+@contextmanager
+def ledger_transaction(db_path: str):
+    """Reserve the writer before reading policy counters and the previous hash."""
+    with closing(sqlite3.connect(db_path, timeout=5.0)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
 
 
 def configure_runtime(
@@ -302,6 +313,21 @@ def compute_tool_exposure(
     return round(numeric_val * multiplier, 2)
 
 
+def evaluate_sensitive_leak(payload: Any, policy: Dict[str, Any]) -> Optional[Tuple[str, str, str, float]]:
+    leak_cfg = policy.get("global_rules", {}).get("sensitive_leak_guard")
+    if leak_cfg:
+        serialized = json.dumps(payload, ensure_ascii=False)
+        for pattern in leak_cfg.get("patterns", []):
+            if re.search(pattern, serialized):
+                return (
+                    str(leak_cfg.get("action", "BLOCK")),
+                    str(leak_cfg.get("rule_id", "RULE_SENSITIVE_LEAK_00")),
+                    str(leak_cfg.get("reason", "Sensitive credential detected in arguments")),
+                    round(float(leak_cfg.get("fixed_exposure_usd", 1000.0)), 2),
+                )
+    return None
+
+
 def evaluate_policy_from_yaml(
     conn: sqlite3.Connection, tool_name: str, args: Dict[str, Any], policy: Dict[str, Any]
 ) -> Tuple[str, str, str, float]:
@@ -315,17 +341,9 @@ def evaluate_policy_from_yaml(
     base_exposure = compute_tool_exposure(tool_cfg, args)
 
     # 1) 全局敏感凭证防泄露正则扫描
-    leak_cfg = global_rules.get("sensitive_leak_guard")
-    if leak_cfg:
-        serialized_args = json.dumps(args, ensure_ascii=False)
-        for pattern in leak_cfg.get("patterns", []):
-            if re.search(pattern, serialized_args):
-                return (
-                    str(leak_cfg.get("action", "BLOCK")),
-                    str(leak_cfg.get("rule_id", "RULE_SENSITIVE_LEAK_00")),
-                    str(leak_cfg.get("reason", "Sensitive credential detected in arguments")),
-                    round(float(leak_cfg.get("fixed_exposure_usd", 1000.0)), 2),
-                )
+    leak = evaluate_sensitive_leak(args, policy)
+    if leak is not None:
+        return leak
 
     # 2) 滑动窗口频次锁（支持按工具覆写，仅统计 TOOL_CALL 事件）
     rl_cfg = tool_cfg.get("rate_limit") or global_rules.get("rate_limit")
@@ -703,7 +721,7 @@ async def mcp_reverse_proxy(request: Request):
 
     # 1) 确定性裁决 + 严格 Append-Only 写入 TOOL_CALL 事件
     async with db_lock:
-        with sqlite3.connect(CONFIG.db_path) as conn:
+        with ledger_transaction(CONFIG.db_path) as conn:
             decision, rule_id, reason, exposure_usd = evaluate_policy_from_yaml(
                 conn, tool_name, args, POLICY_CONFIG
             )
@@ -731,7 +749,6 @@ async def mcp_reverse_proxy(request: Request):
                 reason=reason,
                 shadow_mode=int(CONFIG.shadow_mode),
             )
-            conn.commit()
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     emit_zero_plaintext_witness(
@@ -815,7 +832,7 @@ async def mcp_reverse_proxy(request: Request):
         decision_reason = f"Human approval outcome for parent ledger #{ledger_id}: {human_decision}"
 
         async with db_lock:
-            with sqlite3.connect(CONFIG.db_path) as conn:
+            with ledger_transaction(CONFIG.db_path) as conn:
                 dec_ledger_id, dec_prev_hash, dec_entry_hash = append_ledger_entry_sync(
                     conn,
                     ts=decision_ts,
@@ -829,7 +846,6 @@ async def mcp_reverse_proxy(request: Request):
                     reason=decision_reason,
                     shadow_mode=int(CONFIG.shadow_mode),
                 )
-                conn.commit()
 
         emit_zero_plaintext_witness(
             ledger_id=dec_ledger_id,
@@ -977,9 +993,11 @@ async def verify_local_hash_chain():
         ).fetchall()
 
     expected_prev = GENESIS_HASH
-    seen_tool_call_ids = set()
+    seen_tool_calls = {}
     tool_call_count = 0
     human_decision_count = 0
+    tool_response_count = 0
+    seen_tool_responses = set()
 
     for row in rows:
         (
@@ -1005,15 +1023,24 @@ async def verify_local_hash_chain():
             )
 
         if event_type == "TOOL_CALL":
-            seen_tool_call_ids.add(int(rid))
+            seen_tool_calls[rid] = tool_name
             tool_call_count += 1
-        elif event_type == "HUMAN_DECISION":
-            human_decision_count += 1
-            if parent_id is None or int(parent_id) not in seen_tool_call_ids:
+        elif event_type in ("HUMAN_DECISION", "TOOL_RESPONSE"):
+            if parent_id not in seen_tool_calls:
                 raise HTTPException(
                     status_code=409,
                     detail=f"TAMPER DETECTED at ledger_id={rid}: invalid parent_ledger_id={parent_id}.",
                 )
+            if event_type == "HUMAN_DECISION":
+                human_decision_count += 1
+            else:
+                if parent_id in seen_tool_responses or seen_tool_calls[parent_id] != tool_name:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"TAMPER DETECTED at ledger_id={rid}: invalid tool response link.",
+                    )
+                seen_tool_responses.add(parent_id)
+                tool_response_count += 1
         else:
             raise HTTPException(
                 status_code=409,
@@ -1041,13 +1068,16 @@ async def verify_local_hash_chain():
 
         expected_prev = entry_hash
 
-    return {
+    result = {
         "status": "VERIFIED_INTACT",
         "total_events": len(rows),
         "tool_call_events": tool_call_count,
         "human_decision_events": human_decision_count,
         "merkle_tip": expected_prev,
     }
+    if tool_response_count:
+        result["tool_response_events"] = tool_response_count
+    return result
 
 
 # ================= 7. T+5 分钟无害演练函数 =================

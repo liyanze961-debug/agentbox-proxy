@@ -1,0 +1,23 @@
+# AgentBox Proxy
+
+> A local MCP policy proxy with HTTP forwarding, stdio wrapping, and an append-only SQLite audit chain.
+
+## Repository map
+
+- [README](README.md): quickstart, client snippets, demo and local benchmark scope.
+- [AI setup](docs/AI_QUICKSTART.md): configure Codex, Claude Code, Cursor or Antigravity.
+- [Agent skill](SKILL.md): scoped setup and verification workflow.
+- [Read-only SQLite query contract](docs/readonly-query-contract.md): opt-in local HTTP tool.
+- [Default policy](src/agentbox_proxy/default_policy.yaml): thresholds, credential patterns and rate limits.
+- [HTTP, policy and audit](src/agentbox_proxy/server.py): configuration, event recording and verification.
+- [Stdio transport](src/agentbox_proxy/stdio_wrap.py): framing, child lifecycle and response screening.
+- [Tests](tests/): local regressions, synthetic benchmarks and integration tests.
+
+## CLI
+
+- `agentbox-proxy init`: generate `policy.yaml`.
+- `agentbox-proxy sandbox --port 9000`: run the synthetic HTTP downstream.
+- `agentbox-proxy run --host 127.0.0.1 --port 8000 --downstream http://127.0.0.1:9000/mcp`: run HTTP mode.
+- `agentbox-proxy wrap --policy policy.yaml --db stdio.db -- COMMAND ARG...`: start and wrap a local stdio MCP server.
+- `agentbox-proxy simulate --port 8000`: run the five-scenario local HTTP drill.
+- `GET /v1/local/verify` and `GET /v1/local/roi-report`: inspect the configured ledger using the loopback HTTP proxy.
