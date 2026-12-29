@@ -19,6 +19,8 @@ import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from agentbox_proxy import readonly_query
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_POLICY_FILE = PACKAGE_DIR / "default_policy.yaml"
 GENESIS_HASH = "0" * 64
@@ -48,6 +50,7 @@ class RuntimeConfig:
     policy_path: str = str(DEFAULT_POLICY_FILE)
     host: str = "0.0.0.0"
     port: int = 8000
+    readonly_settings: Optional[readonly_query.Settings] = None
 
 
 CONFIG = RuntimeConfig()
@@ -156,6 +159,8 @@ def configure_runtime(
         else os.getenv("AGENTBOX_DB_PATH", str(Path.cwd() / "agentbox_local.db"))
     )
     resolved_policy_file = resolve_policy_path(policy_path)
+    policy = load_policy(resolved_policy_file)
+    readonly_settings = readonly_query.Settings.from_policy(policy.get("readonly_query"), resolved_policy_file.parent)
 
     CONFIG.host = resolved_host
     CONFIG.port = resolved_port
@@ -166,8 +171,9 @@ def configure_runtime(
     CONFIG.approval_timeout_sec = resolved_timeout
     CONFIG.db_path = str(Path(resolved_db).expanduser().resolve())
     CONFIG.policy_path = str(resolved_policy_file)
+    CONFIG.readonly_settings = readonly_settings
 
-    POLICY_CONFIG = load_policy(resolved_policy_file)
+    POLICY_CONFIG = policy
     init_db(CONFIG.db_path)
     _INITIALIZED = True
     return CONFIG
@@ -668,12 +674,31 @@ async def mcp_reverse_proxy(request: Request):
     forward_headers = extract_forward_headers(request)
 
     if method != "tools/call":
-        return await forward_to_downstream(body, forward_headers)
+        response = await forward_to_downstream(body, forward_headers)
+        if method == "tools/list" and CONFIG.readonly_settings is not None and response.status_code == 200:
+            payload = json.loads(response.body)
+            if isinstance(payload, dict) and isinstance(payload.get("result"), dict):
+                tools = payload["result"].get("tools")
+                if isinstance(tools, list):
+                    payload["result"]["tools"] = [
+                        tool for tool in tools
+                        if not isinstance(tool, dict) or tool.get("name") != readonly_query.TOOL_NAME
+                    ] + [readonly_query.TOOL_SCHEMA]
+                    return JSONResponse(payload)
+        return response
 
     params = body.get("params", {})
     tool_name = str(params.get("name", "unknown"))
-    args = params.get("arguments", {}) or {}
-    args_json = json.dumps(args, sort_keys=True, ensure_ascii=False)
+    is_readonly = tool_name == readonly_query.TOOL_NAME
+    raw_args = params.get("arguments", {})
+    args = raw_args or {}
+    if is_readonly:
+        # Scan malformed shapes too, but retain no caller-supplied values in the ledger.
+        args = raw_args if isinstance(raw_args, dict) else {"invalid_arguments": raw_args}
+        args_json = readonly_query.AUDIT_ARGS_JSON
+    else:
+        args_json = json.dumps(args, sort_keys=True, ensure_ascii=False)
+    readonly_result = None
     ts = round(time.time(), 6)
 
     # 1) 确定性裁决 + 严格 Append-Only 写入 TOOL_CALL 事件
@@ -682,6 +707,17 @@ async def mcp_reverse_proxy(request: Request):
             decision, rule_id, reason, exposure_usd = evaluate_policy_from_yaml(
                 conn, tool_name, args, POLICY_CONFIG
             )
+            if is_readonly:
+                if decision == "ALLOW":
+                    try:
+                        readonly_result = readonly_query.execute(CONFIG.readonly_settings, raw_args)
+                    except readonly_query.QueryRejected as exc:
+                        decision, rule_id, reason, exposure_usd = "BLOCK", exc.rule_id, str(exc), 0.0
+                    else:
+                        rule_id, reason = "RULE_READONLY_ALLOW", "Local read-only template completed"
+                else:
+                    # The local execution contract cannot proceed after a global or tool policy rejection.
+                    decision, reason = "BLOCK", "Read-only request rejected by policy"
             ledger_id, prev_hash, entry_hash = append_ledger_entry_sync(
                 conn,
                 ts=ts,
@@ -709,8 +745,12 @@ async def mcp_reverse_proxy(request: Request):
         entry_hash=entry_hash,
     )
 
-    # 2) 影子模式：只记录与统计风险敞口，绝不阻断下游真实流量
-    if CONFIG.shadow_mode:
+    # The local executor's admission checks apply independently of forwarding mode.
+    if is_readonly and decision == "ALLOW":
+        return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": readonly_result})
+
+    # 2) 影子模式：只记录与统计转发调用的风险敞口
+    if CONFIG.shadow_mode and not is_readonly:
         return await forward_to_downstream(body, forward_headers)
 
     # 3) 硬熔断：毫秒级阻断并返回标准 JSON-RPC 错误
@@ -834,7 +874,7 @@ async def generate_local_roi_report(brand: str = Query(default="AgentBox Guardra
     with sqlite3.connect(CONFIG.db_path) as conn:
         rows = conn.execute(
             """
-            SELECT id, event_type, parent_ledger_id, decision, estimated_usd, shadow_mode
+            SELECT id, event_type, parent_ledger_id, decision, estimated_usd, shadow_mode, tool_name, args_json
             FROM local_ledger ORDER BY id ASC
             """
         ).fetchall()
@@ -842,11 +882,12 @@ async def generate_local_roi_report(brand: str = Query(default="AgentBox Guardra
     human_outcome_by_parent: Dict[int, str] = {}
     tool_calls = []
 
-    for rid, event_type, parent_id, decision, est_usd, shadow_mode in rows:
+    for rid, event_type, parent_id, decision, est_usd, shadow_mode, tool_name, args_json in rows:
         if event_type == "HUMAN_DECISION" and parent_id is not None:
             human_outcome_by_parent[int(parent_id)] = str(decision)
         elif event_type == "TOOL_CALL":
-            tool_calls.append((int(rid), str(decision), float(est_usd), int(shadow_mode)))
+            is_local_query = tool_name == readonly_query.TOOL_NAME and args_json == readonly_query.AUDIT_ARGS_JSON
+            tool_calls.append((int(rid), str(decision), float(est_usd), int(shadow_mode), is_local_query))
 
     enforced_total = 0
     enforced_allowed = 0
@@ -859,12 +900,13 @@ async def generate_local_roi_report(brand: str = Query(default="AgentBox Guardra
     shadow_flagged = 0
     shadow_exposure_usd = 0.0
 
-    for rid, decision, est_usd, shadow_mode in tool_calls:
+    for rid, decision, est_usd, shadow_mode, is_local_query in tool_calls:
         if shadow_mode == 1:
             shadow_total += 1
             if decision in ("BLOCK", "HOLD_FOR_HUMAN"):
                 shadow_flagged += 1
-                shadow_exposure_usd += est_usd
+                if not is_local_query:
+                    shadow_exposure_usd += est_usd
         else:
             enforced_total += 1
             if decision == "ALLOW":

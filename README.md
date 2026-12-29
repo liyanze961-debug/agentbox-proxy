@@ -98,7 +98,10 @@ Five of 30 HTTP samples took at least 10 ms. The end-to-end measurement includes
 
 ## Local regression tests
 
-From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
+The v0.2.2 local suite passed 26 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
+
+The opt-in [read-only query contract](docs/readonly-query-contract.md) currently supports local SQLite with a fixed server-side template and typed parameters.
+Binding labels as values avoids the false positives that raw-SQL keyword matching produced for the tested string literals.
 
 ## CLI Reference
 

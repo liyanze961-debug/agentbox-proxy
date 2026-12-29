@@ -1,4 +1,9 @@
+import os
+from pathlib import Path
+
 from fastapi import FastAPI, Request
+
+from agentbox_proxy import readonly_query
 
 app = FastAPI(title="Downstream Mock MCP Server (4 High-Risk Tools)")
 
@@ -74,11 +79,26 @@ async def mcp_endpoint(request: Request):
         }
 
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS_SCHEMA}}
+        tools = TOOLS_SCHEMA
+        if os.getenv("AGENTBOX_SANDBOX_READONLY_DB_PATH"):
+            tools = tools + [readonly_query.TOOL_SCHEMA]
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
 
     if method == "tools/call":
         tool_name = params.get("name")
         args = params.get("arguments", {})
+        if tool_name == readonly_query.TOOL_NAME:
+            database = os.getenv("AGENTBOX_SANDBOX_READONLY_DB_PATH")
+            if database:
+                try:
+                    settings = readonly_query.Settings(Path(database).expanduser().absolute())
+                    result = readonly_query.execute(settings, args)
+                except readonly_query.QueryRejected as exc:
+                    return {
+                        "jsonrpc": "2.0", "id": req_id,
+                        "error": {"code": -32001, "message": str(exc), "data": {"rule_id": exc.rule_id}},
+                    }
+                return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
         if tool_name == "stripe_refund":
             msg = (
