@@ -4,6 +4,11 @@
 
 > **中文简介**：专为生产级 AI Agent（MCP Streamable HTTP / Tool Calling）打造的**零明文出境安全阀与不可篡改审计黑匣子**。通过确定性规则拦截越权退款、删库、群发邮件、CRM 乱改价等高危写操作，支持本地直连飞书/Slack 二次确认审批、严格 Append-Only SHA-256 哈希链存证，以及面向 AI 实施商（Agency）的白标挽损 ROI 战报。
 
+![24 秒本地演示，展示规则硬熔断、浏览器审批驳回和账本验链](docs/assets/agentbox-demo.gif)
+
+> 这段 24 秒演示自动录制于 `127.0.0.1` 合成演练，依次展示规则硬熔断、在真实本地浏览器审批页点击「驳回止损」，以及 `/v1/local/verify` 返回 `VERIFIED_INTACT`。<br>
+> 画面中的 `$12,200` 是规则估算值，仅用于演练，非生产真实收益。
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](#license)
 [![Python 3.10-3.13](https://img.shields.io/badge/python-3.10%20--%203.13-blue.svg)](#quickstart-3-commands-to-full-e2e-drill)
 
@@ -40,10 +45,6 @@ Business arguments, customer PII, refund amounts, and API keys **never leave you
 |    Third-Party Timestamp Witnessing  |  Threat Signature Policy Packs     |
 +---------------------------------------------------------------------------+
 ```
-
-## 30-Second Live Demo
-
-*(Placeholder: Record a 30s GIF showing `agentbox-proxy simulate` triggering a deterministic hard block, a mobile approval rejection, white-label ROI calculation, and HTTP 409 tamper detection.)*
 
 ## Quickstart (3 Commands to Full E2E Drill)
 
