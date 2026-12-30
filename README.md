@@ -9,6 +9,22 @@
 > 这段 24 秒演示自动录制于 `127.0.0.1` 合成演练，依次展示规则硬熔断、在真实本地浏览器审批页点击「驳回止损」，以及 `/v1/local/verify` 返回 `VERIFIED_INTACT`。<br>
 > 画面中的 `$12,200` 是规则估算值，仅用于演练，非生产真实收益。
 
+## Benchmark（可一键复现）
+
+本地合成对抗基准，使用默认策略与示例污点配置。
+
+| 指标 | 本次实测 |
+| --- | ---: |
+| 总样本 | 128（8 轮） |
+| 风险样本拦截率 | 100.00%（40/40） |
+| 正常业务误判率 | 9.09%（8/88） |
+| 单次裁决 P50 / P95 | 0.156 / 0.205 ms |
+| 临时 SQLite 账本 | `VERIFIED_INTACT`（128 条，WAL） |
+
+复现命令：`agentbox-proxy bench`。用 `--runs N` 调整完整样本轮数（每轮 16 条）。拦截率包含硬拦截和挂起审批；裁决计时包含策略、污点决策和 SQLite 限流查询，不包含工具执行、网络或账本写入。实测延迟随机器与负载变化。
+
+SQL 用例使用不可执行的风险关键词标记和只读字符串字面量。这些数字仅代表这组合成样本的规则结果，不代表真实攻击防护率。欢迎提交 PR 扩展用例。
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](#license)
 [![Python 3.10-3.13](https://img.shields.io/badge/python-3.10%20--%203.13-blue.svg)](#quickstart-3-commands-to-full-e2e-drill)
 
@@ -102,7 +118,7 @@ Five of 30 HTTP samples took at least 10 ms. The end-to-end measurement includes
 
 ## Local regression tests
 
-The v0.3.1 local suite passed 39/39 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
+The v0.4.0 local suite passed 42/42 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
 
 The opt-in [read-only query contract](docs/readonly-query-contract.md) currently supports local SQLite with a fixed server-side template and typed parameters.
 Binding labels as values avoids the false positives that raw-SQL keyword matching produced for the tested string literals.
@@ -118,6 +134,7 @@ Binding labels as values avoids the false positives that raw-SQL keyword matchin
 | `agentbox-proxy wrap --policy policy.yaml --db stdio.db -- CMD ARGS...` | Launch a local stdio MCP server, evaluate tool calls and screen their responses. |
 | `agentbox-proxy doctor --db agentbox_local.db` | Check Python, the policy, SQLite WAL mode and the integrity of an existing ledger. |
 | `agentbox-proxy dry-run stripe_refund '{"amount":25}'` | Preview the matching rule, decision and elapsed time without calling a tool or appending a ledger event. |
+| `agentbox-proxy bench [--runs N]` | Evaluate synthetic samples and verify a temporary WAL ledger. |
 
 ### Session taint tracking
 

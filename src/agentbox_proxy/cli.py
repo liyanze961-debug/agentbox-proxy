@@ -104,6 +104,20 @@ def cmd_dry_run(args: argparse.Namespace) -> int:
     return dry_run(args.tool_name, args.arguments, args.policy, args.db, tainted=args.tainted)
 
 
+def cmd_bench(args: argparse.Namespace) -> int:
+    import json
+
+    from agentbox_proxy.bench import run_benchmark
+    from agentbox_proxy.bench_cases import DEFAULT_RUNS
+
+    runs = DEFAULT_RUNS if args.runs is None else args.runs
+    if runs < 1:
+        print("agentbox-proxy bench: --runs must be a positive integer", file=sys.stderr)
+        return 2
+    print(json.dumps(run_benchmark(runs), ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentbox-proxy",
@@ -165,6 +179,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_dry.add_argument("--db", default=None, help="可选账本，用于读取限流历史")
     p_dry.add_argument("--tainted", action="store_true", help="模拟已污点的会话")
     p_dry.set_defaults(func=cmd_dry_run)
+
+    p_bench = subparsers.add_parser("bench", help="评估本地合成样本并核验临时 WAL 账本")
+    p_bench.add_argument("--runs", type=int, default=None, help="完整样本轮数（每轮 16 条，默认 8 轮）")
+    p_bench.set_defaults(func=cmd_bench)
 
     return parser
 

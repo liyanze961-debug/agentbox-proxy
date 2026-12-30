@@ -339,7 +339,8 @@ def evaluate_sensitive_leak(payload: Any, policy: Dict[str, Any]) -> Optional[Tu
 
 
 def evaluate_policy_from_yaml(
-    conn: Optional[sqlite3.Connection], tool_name: str, args: Dict[str, Any], policy: Dict[str, Any]
+    conn: Optional[sqlite3.Connection], tool_name: str, args: Dict[str, Any], policy: Dict[str, Any],
+    *, now: Optional[float] = None,
 ) -> Tuple[str, str, str, float]:
     """
     返回: (decision, rule_id, reason, estimated_exposure_usd)
@@ -360,7 +361,7 @@ def evaluate_policy_from_yaml(
     if rl_cfg:
         window_sec = int(rl_cfg.get("window_seconds", 60))
         max_calls = int(rl_cfg.get("max_calls_per_tool", 5))
-        window_start = time.time() - window_sec
+        window_start = (time.time() if now is None else now) - window_sec
         recent_cnt = 0
         if conn is not None:
             recent_cnt = conn.execute(
