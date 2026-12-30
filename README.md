@@ -102,7 +102,7 @@ Five of 30 HTTP samples took at least 10 ms. The end-to-end measurement includes
 
 ## Local regression tests
 
-The v0.3.0 local suite passed 32/32 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
+The v0.3.1 local suite passed 39/39 tests. From the repository root, run `python -m unittest discover -s tests -v` in the project environment. On Windows, set `PYTHONUTF8=1` before running the tests.
 
 The opt-in [read-only query contract](docs/readonly-query-contract.md) currently supports local SQLite with a fixed server-side template and typed parameters.
 Binding labels as values avoids the false positives that raw-SQL keyword matching produced for the tested string literals.
@@ -116,10 +116,18 @@ Binding labels as values avoids the false positives that raw-SQL keyword matchin
 | `agentbox-proxy run [options]` | Start the transparent MCP proxy. Supports `--port`, `--downstream`, `--shadow`, `--policy`, `--db`, `--public-url`, `--feishu-webhook`. |
 | `agentbox-proxy simulate --port 8000` | Run the 5-scenario harmless drill, then fetch local ROI report & hash-chain integrity check. |
 | `agentbox-proxy wrap --policy policy.yaml --db stdio.db -- CMD ARGS...` | Launch a local stdio MCP server, evaluate tool calls and screen their responses. |
+| `agentbox-proxy doctor --db agentbox_local.db` | Check Python, the policy, SQLite WAL mode and the integrity of an existing ledger. |
+| `agentbox-proxy dry-run stripe_refund '{"amount":25}'` | Preview the matching rule, decision and elapsed time without calling a tool or appending a ledger event. |
+
+### Session taint tracking
+
+Add `taint_sources` and `taint_sensitive_sinks` to the policy to opt in. A source call marks its MCP session as tainted. A sensitive sink that would otherwise be allowed then requires approval under `RULE_TAINT_ESCALATION_01`. Stronger policy decisions still apply. HTTP uses the session ID returned by initialization. Each stdio wrapper has its own session. See [taint, doctor and dry-run examples](docs/AI_QUICKSTART.md#session-taint-and-local-diagnostics).
 
 ## AI client stdio configuration
 
 Replace the example paths with your own policy, ledger and MCP executable paths. These examples start in shadow mode. See the [AI quickstart](docs/AI_QUICKSTART.md) for HTTP examples and enforcement steps.
+
+Stdio withholds tool responses that match a configured credential pattern in both modes. The ledger records the response decision without saving the response text.
 
 **Codex** (`~/.codex/config.toml`)
 

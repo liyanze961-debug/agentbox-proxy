@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from agentbox_proxy import readonly_query, server
+from agentbox_proxy import readonly_query, server, taint
 
 
 AUDIT_ARGS = '{"transport":"stdio"}'
@@ -109,11 +109,12 @@ class Bridge:
         self.outbound = outbound
         self.pending = {}
         self.shadow = server.CONFIG.shadow_mode
+        self.session = taint.Session() if server.CONFIG.taint_policy.enabled else None
 
-    def audit(self, conn, tool, decision, rule, reason, exposure=0.0, *, parent=None):
+    def audit(self, conn, tool, decision, rule, reason, exposure=0.0, *, parent=None, metadata=None):
         return server.append_ledger_entry_sync(
             conn, ts=time.time(), event_type="TOOL_CALL" if parent is None else "TOOL_RESPONSE",
-            parent_ledger_id=parent, tool_name=tool, args_json=AUDIT_ARGS,
+            parent_ledger_id=parent, tool_name=tool, args_json=taint.audit_arguments(AUDIT_ARGS, metadata, fixed=True),
             estimated_usd=exposure, rule_id=rule, decision=decision, reason=reason,
             shadow_mode=int(self.shadow),
         )
@@ -137,8 +138,12 @@ class Bridge:
                 verdict = ("BLOCK", "RULE_STDIO_HTTP_ONLY", "This tool requires the local HTTP proxy", 0.0)
             else:
                 verdict = server.evaluate_policy_from_yaml(conn, tool, args, server.POLICY_CONFIG)
-            decision, rule, reason, exposure = verdict
-            ledger_id, _, entry_hash = self.audit(conn, tool, decision, rule, reason, exposure)
+            (decision, rule, reason, exposure), metadata = taint.assess(
+                server.CONFIG.taint_policy, self.session, tool, verdict,
+            )
+            ledger_id, _, entry_hash = self.audit(conn, tool, decision, rule, reason, exposure, metadata=metadata)
+        if self.session and metadata and metadata["transition"]:
+            self.session.tainted = True
         if decision == "ALLOW" or (self.shadow and not malformed and not local_only):
             return Pending(message.get("id"), tool, ledger_id)
         if "id" in message:

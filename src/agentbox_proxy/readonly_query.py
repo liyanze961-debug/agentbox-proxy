@@ -93,10 +93,14 @@ def _authorize(action, table, column, database, source):
     return sqlite3.SQLITE_DENY
 
 
-def execute(settings: Settings | None, arguments):
+def validate(settings: Settings | None, arguments) -> str:
     if settings is None:
         raise QueryRejected("RULE_READONLY_DISABLED", "The local read-only tool is disabled")
-    label = _label(arguments)
+    return _label(arguments)
+
+
+def execute(settings: Settings | None, arguments):
+    label = validate(settings, arguments)
     try:
         uri = settings.database.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as conn:

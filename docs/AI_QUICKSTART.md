@@ -42,4 +42,24 @@ Use the [client configuration examples](../README.md#ai-client-stdio-configurati
 - Stdio records request decisions and correlated response outcomes in the same WAL-backed hash chain. `TOOL_RESPONSE` events carry no result content and do not inflate per-tool rate limits or the request ROI report. Stdio uses a fixed audit marker in place of raw argument values.
 - To inspect an existing stdio ledger through `/v1/local/verify` and `/v1/local/roi-report`, run the HTTP proxy on loopback with `--db` pointing to that same local file. Keep the database and SQLite sidecars out of version control. Access to child processes and their stderr remains a local trust boundary.
 
+## Session taint and local diagnostics
+
+Add the optional lists at the top level of a copy of your policy:
+
+```yaml
+taint_sources: [shield_fetch, fetch_web]
+taint_sensitive_sinks: [stripe_refund, send_bulk_email]
+```
+
+AgentBox marks the session when it receives a designated source call, even if another rule rejects that call. A configured sink that would otherwise be allowed requires approval in a tainted session. A stdio wrapper process owns one session and rejects the approval-required request in enforced mode. HTTP returns an AgentBox `Mcp-Session-Id` on successful initialization. Keep sending that ID. The proxy forwards the downstream's original session ID separately when present. An unrecognized or missing ID blocks configured sinks, even in shadow mode. Default policies with no taint lists leave transport behavior unchanged.
+
+Shadow mode records a scoped escalation without enforcing it on legacy forwarded tools. Stdio continues to block sensitive credential matches on correlated tool responses in both modes. The chain includes taint state and a separate audit ID. It excludes the HTTP session bearer value. Session state is process-local and ends on restart, or on eviction from the 1,024-entry HTTP store. Configure authentication at the deployment boundary and use normal sink policy caps for decisions that must survive a new session. [MCP session management](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management)
+
+```sh
+agentbox-proxy doctor --policy ./policy.yaml --db ./stdio-ledger.db
+agentbox-proxy dry-run stripe_refund '{"amount":25}' --policy ./policy.yaml --db ./stdio-ledger.db --tainted
+```
+
+`doctor` reports the Python version, policy validity, SQLite journal mode and ledger integrity. It expects an existing ledger. `dry-run` previews the rule and elapsed policy time with a synthetic session, optionally using existing rate-limit history. It performs no tool or SQLite template execution and appends no audit events.
+
 Configuration references [Codex](https://developers.openai.com/codex/mcp) · [Claude Code](https://code.claude.com/docs/en/mcp) · [Cursor](https://cursor.com/docs/mcp) · [Antigravity](https://antigravity.google/docs/mcp/?tab=cli) · [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)

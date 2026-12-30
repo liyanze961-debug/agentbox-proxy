@@ -9,7 +9,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs
@@ -19,7 +19,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from agentbox_proxy import readonly_query
+from agentbox_proxy import readonly_query, taint
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_POLICY_FILE = PACKAGE_DIR / "default_policy.yaml"
@@ -51,6 +51,8 @@ class RuntimeConfig:
     host: str = "0.0.0.0"
     port: int = 8000
     readonly_settings: Optional[readonly_query.Settings] = None
+    taint_policy: taint.Policy = field(default_factory=taint.Policy)
+    http_sessions: taint.HttpSessions = field(default_factory=taint.HttpSessions)
 
 
 CONFIG = RuntimeConfig()
@@ -83,7 +85,17 @@ def load_policy(path: Path) -> Dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"Policy file not found: {path}")
     with path.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        policy = yaml.safe_load(f)
+    if policy is None:
+        return {}
+    if not isinstance(policy, dict):
+        raise ValueError("Policy must contain a YAML mapping")
+    return policy
+
+
+def resolve_ledger_path(db_path: Optional[str] = None) -> Path:
+    value = db_path if db_path is not None else os.getenv("AGENTBOX_DB_PATH", "agentbox_local.db")
+    return Path(value).expanduser().resolve()
 
 
 def init_db(db_path: str) -> None:
@@ -164,14 +176,10 @@ def configure_runtime(
         if approval_timeout_sec is not None
         else int(os.getenv("APPROVAL_TIMEOUT_SEC", "60"))
     )
-    resolved_db = (
-        db_path
-        if db_path is not None
-        else os.getenv("AGENTBOX_DB_PATH", str(Path.cwd() / "agentbox_local.db"))
-    )
     resolved_policy_file = resolve_policy_path(policy_path)
     policy = load_policy(resolved_policy_file)
     readonly_settings = readonly_query.Settings.from_policy(policy.get("readonly_query"), resolved_policy_file.parent)
+    taint_policy = taint.Policy.from_yaml(policy)
 
     CONFIG.host = resolved_host
     CONFIG.port = resolved_port
@@ -180,9 +188,11 @@ def configure_runtime(
     CONFIG.feishu_webhook_url = resolved_feishu
     CONFIG.shadow_mode = resolved_shadow
     CONFIG.approval_timeout_sec = resolved_timeout
-    CONFIG.db_path = str(Path(resolved_db).expanduser().resolve())
+    CONFIG.db_path = str(resolve_ledger_path(db_path))
     CONFIG.policy_path = str(resolved_policy_file)
     CONFIG.readonly_settings = readonly_settings
+    CONFIG.taint_policy = taint_policy
+    CONFIG.http_sessions = taint.HttpSessions()
 
     POLICY_CONFIG = policy
     init_db(CONFIG.db_path)
@@ -329,7 +339,7 @@ def evaluate_sensitive_leak(payload: Any, policy: Dict[str, Any]) -> Optional[Tu
 
 
 def evaluate_policy_from_yaml(
-    conn: sqlite3.Connection, tool_name: str, args: Dict[str, Any], policy: Dict[str, Any]
+    conn: Optional[sqlite3.Connection], tool_name: str, args: Dict[str, Any], policy: Dict[str, Any]
 ) -> Tuple[str, str, str, float]:
     """
     返回: (decision, rule_id, reason, estimated_exposure_usd)
@@ -351,13 +361,15 @@ def evaluate_policy_from_yaml(
         window_sec = int(rl_cfg.get("window_seconds", 60))
         max_calls = int(rl_cfg.get("max_calls_per_tool", 5))
         window_start = time.time() - window_sec
-        recent_cnt = conn.execute(
-            """
-            SELECT COUNT(*) FROM local_ledger
-            WHERE event_type = 'TOOL_CALL' AND tool_name = ? AND ts >= ?
-            """,
-            (tool_name, window_start),
-        ).fetchone()[0]
+        recent_cnt = 0
+        if conn is not None:
+            recent_cnt = conn.execute(
+                """
+                SELECT COUNT(*) FROM local_ledger
+                WHERE event_type = 'TOOL_CALL' AND tool_name = ? AND ts >= ?
+                """,
+                (tool_name, window_start),
+            ).fetchone()[0]
         if recent_cnt >= max_calls:
             return (
                 str(rl_cfg.get("action", "BLOCK")),
@@ -471,7 +483,13 @@ async def forward_to_downstream(body: Dict[str, Any], headers: Dict[str, str]) -
                     "message": f"Downstream returned non-JSON response (HTTP {resp.status_code})",
                 },
             }
-        return JSONResponse(content=content, status_code=resp.status_code)
+        session_id = resp.headers.get(taint.SESSION_HEADER) if CONFIG.taint_policy.enabled else None
+        response_headers = (
+            {taint.SESSION_HEADER: session_id}
+            if session_id and body.get("method") == "initialize" and resp.status_code == 200
+            else None
+        )
+        return JSONResponse(content=content, status_code=resp.status_code, headers=response_headers)
     except httpx.HTTPError as exc:
         return JSONResponse(
             content={
@@ -690,9 +708,23 @@ async def mcp_reverse_proxy(request: Request):
     req_id = body.get("id")
     method = body.get("method")
     forward_headers = extract_forward_headers(request)
+    session = None
+    if CONFIG.taint_policy.enabled:
+        incoming_session = forward_headers.pop(taint.SESSION_HEADER, None)
+        if method != "initialize":
+            session = CONFIG.http_sessions.get(incoming_session)
+            if session and session.downstream_id:
+                forward_headers[taint.SESSION_HEADER] = session.downstream_id
 
     if method != "tools/call":
         response = await forward_to_downstream(body, forward_headers)
+        if method == "initialize" and CONFIG.taint_policy.enabled and response.status_code == 200:
+            payload = json.loads(response.body)
+            downstream_id = response.headers.get(taint.SESSION_HEADER)
+            if downstream_id:
+                del response.headers[taint.SESSION_HEADER]
+            if isinstance(payload, dict) and isinstance(payload.get("result"), dict) and "error" not in payload:
+                response.headers[taint.SESSION_HEADER] = CONFIG.http_sessions.issue(downstream_id)
         if method == "tools/list" and CONFIG.readonly_settings is not None and response.status_code == 200:
             payload = json.loads(response.body)
             if isinstance(payload, dict) and isinstance(payload.get("result"), dict):
@@ -722,8 +754,11 @@ async def mcp_reverse_proxy(request: Request):
     # 1) 确定性裁决 + 严格 Append-Only 写入 TOOL_CALL 事件
     async with db_lock:
         with ledger_transaction(CONFIG.db_path) as conn:
-            decision, rule_id, reason, exposure_usd = evaluate_policy_from_yaml(
+            verdict = evaluate_policy_from_yaml(
                 conn, tool_name, args, POLICY_CONFIG
+            )
+            (decision, rule_id, reason, exposure_usd), metadata = taint.assess(
+                CONFIG.taint_policy, session, tool_name, verdict,
             )
             if is_readonly:
                 if decision == "ALLOW":
@@ -735,20 +770,24 @@ async def mcp_reverse_proxy(request: Request):
                         rule_id, reason = "RULE_READONLY_ALLOW", "Local read-only template completed"
                 else:
                     # The local execution contract cannot proceed after a global or tool policy rejection.
-                    decision, reason = "BLOCK", "Read-only request rejected by policy"
+                    decision = "BLOCK"
+                    if rule_id not in (taint.ESCALATION, taint.SESSION_REQUIRED):
+                        reason = "Read-only request rejected by policy"
             ledger_id, prev_hash, entry_hash = append_ledger_entry_sync(
                 conn,
                 ts=ts,
                 event_type="TOOL_CALL",
                 parent_ledger_id=None,
                 tool_name=tool_name,
-                args_json=args_json,
+                args_json=taint.audit_arguments(args_json, metadata, fixed=is_readonly),
                 estimated_usd=exposure_usd,
                 rule_id=rule_id,
                 decision=decision,
                 reason=reason,
                 shadow_mode=int(CONFIG.shadow_mode),
             )
+        if session and metadata and metadata["transition"]:
+            session.tainted = True
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     emit_zero_plaintext_witness(
@@ -767,7 +806,8 @@ async def mcp_reverse_proxy(request: Request):
         return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": readonly_result})
 
     # 2) 影子模式：只记录与统计转发调用的风险敞口
-    if CONFIG.shadow_mode and not is_readonly:
+    unscoped_sink = session is None and tool_name in CONFIG.taint_policy.sinks
+    if CONFIG.shadow_mode and not is_readonly and not unscoped_sink:
         return await forward_to_downstream(body, forward_headers)
 
     # 3) 硬熔断：毫秒级阻断并返回标准 JSON-RPC 错误
@@ -870,6 +910,7 @@ async def mcp_reverse_proxy(request: Request):
                             "parent_ledger_id": ledger_id,
                             "decision_ledger_id": dec_ledger_id,
                             "entry_hash": dec_entry_hash,
+                            **({"rule_id": rule_id} if rule_id == taint.ESCALATION else {}),
                         },
                     },
                 }
@@ -902,8 +943,12 @@ async def generate_local_roi_report(brand: str = Query(default="AgentBox Guardra
         if event_type == "HUMAN_DECISION" and parent_id is not None:
             human_outcome_by_parent[int(parent_id)] = str(decision)
         elif event_type == "TOOL_CALL":
-            is_local_query = tool_name == readonly_query.TOOL_NAME and args_json == readonly_query.AUDIT_ARGS_JSON
-            tool_calls.append((int(rid), str(decision), float(est_usd), int(shadow_mode), is_local_query))
+            is_local_query = (
+                tool_name == readonly_query.TOOL_NAME and
+                (args_json == readonly_query.AUDIT_ARGS_JSON or args_json.startswith('{"contract":"readonly_query","taint":'))
+            )
+            never_forwarded = is_local_query or taint.was_unscoped_sink(args_json)
+            tool_calls.append((int(rid), str(decision), float(est_usd), int(shadow_mode), never_forwarded))
 
     enforced_total = 0
     enforced_allowed = 0
@@ -916,12 +961,12 @@ async def generate_local_roi_report(brand: str = Query(default="AgentBox Guardra
     shadow_flagged = 0
     shadow_exposure_usd = 0.0
 
-    for rid, decision, est_usd, shadow_mode, is_local_query in tool_calls:
+    for rid, decision, est_usd, shadow_mode, never_forwarded in tool_calls:
         if shadow_mode == 1:
             shadow_total += 1
             if decision in ("BLOCK", "HOLD_FOR_HUMAN"):
                 shadow_flagged += 1
-                if not is_local_query:
+                if not never_forwarded:
                     shadow_exposure_usd += est_usd
         else:
             enforced_total += 1
@@ -982,15 +1027,19 @@ async def verify_local_hash_chain():
     校验每条记录（含 TOOL_CALL 与 HUMAN_DECISION）的所有字段哈希、prev_hash 串联关系，
     以及 HUMAN_DECISION 关联的 parent_ledger_id 完整性。修改任意字段均返回 409。
     """
-    with sqlite3.connect(CONFIG.db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, ts, event_type, parent_ledger_id, tool_name, args_json,
-                   estimated_usd, rule_id, decision, reason, shadow_mode,
-                   prev_hash, entry_hash
-            FROM local_ledger ORDER BY id ASC
-            """
-        ).fetchall()
+    with closing(sqlite3.connect(CONFIG.db_path)) as conn:
+        return verify_ledger(conn)
+
+
+def verify_ledger(conn: sqlite3.Connection) -> Dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT id, ts, event_type, parent_ledger_id, tool_name, args_json,
+               estimated_usd, rule_id, decision, reason, shadow_mode,
+               prev_hash, entry_hash
+        FROM local_ledger ORDER BY id ASC
+        """
+    ).fetchall()
 
     expected_prev = GENESIS_HASH
     seen_tool_calls = {}

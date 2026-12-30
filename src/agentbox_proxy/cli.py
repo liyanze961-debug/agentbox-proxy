@@ -92,6 +92,18 @@ def cmd_wrap(args: argparse.Namespace) -> int:
     return wrap(command[1:])
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from agentbox_proxy.diagnostics import doctor
+
+    return doctor(args.policy, args.db)
+
+
+def cmd_dry_run(args: argparse.Namespace) -> int:
+    from agentbox_proxy.diagnostics import dry_run
+
+    return dry_run(args.tool_name, args.arguments, args.policy, args.db, tainted=args.tainted)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentbox-proxy",
@@ -140,6 +152,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_wrap.add_argument("--shadow", action="store_true", help="记录请求风险，保留 stdio 响应泄露拦截")
     p_wrap.add_argument("command_args", nargs=argparse.REMAINDER, metavar="-- CMD [ARGS...]")
     p_wrap.set_defaults(func=cmd_wrap)
+
+    p_doctor = subparsers.add_parser("doctor", help="只读检查 Python、策略、WAL 和账本哈希链")
+    p_doctor.add_argument("--policy", default=None, help="策略路径")
+    p_doctor.add_argument("--db", default=None, help="现有账本路径")
+    p_doctor.set_defaults(func=cmd_doctor)
+
+    p_dry = subparsers.add_parser("dry-run", help="预览裁决，不执行工具或写入账本")
+    p_dry.add_argument("tool_name", help="模拟工具名")
+    p_dry.add_argument("arguments", help="模拟参数 JSON 对象")
+    p_dry.add_argument("--policy", default=None, help="策略路径")
+    p_dry.add_argument("--db", default=None, help="可选账本，用于读取限流历史")
+    p_dry.add_argument("--tainted", action="store_true", help="模拟已污点的会话")
+    p_dry.set_defaults(func=cmd_dry_run)
 
     return parser
 
