@@ -1,4 +1,5 @@
 # AgentBox Proxy
+[![M8ven Score](https://m8ven.ai/badge/mcp/liyanze961-debug-agentbox-proxy-4f33qm?v=cf379938dc66922b9399a7b58e7e88ad)](https://m8ven.ai/mcp/liyanze961-debug-agentbox-proxy-4f33qm?s=readme)
 
 **A Deterministic Circuit Breaker & Tamper-Evident Black Box for Production MCP AI Agents.**
 
